@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
@@ -21,9 +22,9 @@ import com.github.meeting_platform.infrastructure.asyncevents.MeetingEventPublis
 import com.github.meeting_platform.infrastructure.dto.MeetingEndedWebhookRequest;
 import com.github.meeting_platform.infrastructure.dto.MeetingStartedWebhookRequest;
 import com.github.meeting_platform.infrastructure.dto.MeetingTranscriptWebhookRequest;
+import com.github.meeting_platform.infrastructure.validator.WebhookPayloadValidator;
 
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
 @ExtendWith(MockitoExtension.class)
 class WebhookControllerTest {
@@ -32,7 +33,7 @@ class WebhookControllerTest {
     MeetingEventPublisher eventPublisher;
 
     @Mock
-    ObjectMapper objectMapper;
+    WebhookPayloadValidator validator;
 
     @InjectMocks
     WebhookController controller;
@@ -51,10 +52,11 @@ class WebhookControllerTest {
 
             when(payload.has("event")).thenReturn(true);
             when(payload.get("event")).thenReturn(eventNode);
+            when(eventNode.isString()).thenReturn(true);
             when(eventNode.asString()).thenReturn("meeting.started");
 
             MeetingStartedWebhookRequest dto = createValidStartedRequest();
-            when(objectMapper.convertValue(payload, MeetingStartedWebhookRequest.class))
+            when(validator.convertAndValidate(payload, MeetingStartedWebhookRequest.class))
                     .thenReturn(dto);
 
             ResponseEntity<Map<String, String>> response = controller.handleWebhook(payload);
@@ -62,8 +64,8 @@ class WebhookControllerTest {
             assertEquals(202, response.getStatusCode().value());
             assertEquals("accepted", response.getBody().get("status"));
 
-            verify(objectMapper)
-                    .convertValue(payload, MeetingStartedWebhookRequest.class);
+            verify(validator)
+                    .convertAndValidate(payload, MeetingStartedWebhookRequest.class);
 
             verify(eventPublisher).publish(dto);
         }
@@ -75,11 +77,12 @@ class WebhookControllerTest {
 
             when(payload.has("event")).thenReturn(true);
             when(payload.get("event")).thenReturn(eventNode);
+            when(eventNode.isString()).thenReturn(true);
             when(eventNode.asString()).thenReturn("meeting.transcript");
 
             MeetingTranscriptWebhookRequest dto = createValidTranscriptRequest();
 
-            when(objectMapper.convertValue(payload,
+            when(validator.convertAndValidate(payload,
                     MeetingTranscriptWebhookRequest.class))
                     .thenReturn(dto);
 
@@ -96,11 +99,12 @@ class WebhookControllerTest {
 
             when(payload.has("event")).thenReturn(true);
             when(payload.get("event")).thenReturn(eventNode);
+            when(eventNode.isString()).thenReturn(true);
             when(eventNode.asString()).thenReturn("meeting.ended");
 
             MeetingEndedWebhookRequest dto = createValidEndedRequest();
 
-            when(objectMapper.convertValue(payload,
+            when(validator.convertAndValidate(payload,
                     MeetingEndedWebhookRequest.class))
                     .thenReturn(dto);
 
@@ -117,13 +121,14 @@ class WebhookControllerTest {
 
             when(payload.has("event")).thenReturn(true);
             when(payload.get("event")).thenReturn(eventNode);
+            when(eventNode.isString()).thenReturn(true);
             when(eventNode.asString()).thenReturn("unknown.event");
 
             assertThrows(InvalidEventException.class,
                     () -> controller.handleWebhook(payload));
 
             verifyNoInteractions(eventPublisher);
-            verifyNoInteractions(objectMapper);
+            verifyNoInteractions(validator);
         }
 
         @Test
@@ -138,16 +143,17 @@ class WebhookControllerTest {
         }
 
         @Test
-        void shouldPropagateWhenObjectMapperFails() {
+        void shouldPropagateWhenValidationFails() {
             JsonNode payload = mock(JsonNode.class);
             JsonNode eventNode = mock(JsonNode.class);
 
             when(payload.has("event")).thenReturn(true);
             when(payload.get("event")).thenReturn(eventNode);
+            when(eventNode.isString()).thenReturn(true);
             when(eventNode.asString()).thenReturn("meeting.started");
 
-            when(objectMapper.convertValue(payload, MeetingStartedWebhookRequest.class))
-                    .thenThrow(new RuntimeException("Mapping failed"));
+            when(validator.convertAndValidate(payload, MeetingStartedWebhookRequest.class))
+                    .thenThrow(new InvalidEventException("Validation failed"));
 
             assertThrows(RuntimeException.class,
                     () -> controller.handleWebhook(payload));
@@ -162,11 +168,12 @@ class WebhookControllerTest {
 
             when(payload.has("event")).thenReturn(true);
             when(payload.get("event")).thenReturn(eventNode);
+            when(eventNode.isString()).thenReturn(true);
             when(eventNode.asString()).thenReturn("meeting.started");
 
             MeetingStartedWebhookRequest dto = createValidStartedRequest();
 
-            when(objectMapper.convertValue(payload,
+            when(validator.convertAndValidate(payload,
                     MeetingStartedWebhookRequest.class))
                     .thenReturn(dto);
 
@@ -184,9 +191,10 @@ class WebhookControllerTest {
 
             when(payload.has("event")).thenReturn(true);
             when(payload.get("event")).thenReturn(eventNode);
+            when(eventNode.isString()).thenReturn(true);
             when(eventNode.asString()).thenReturn("meeting.started");
 
-            when(objectMapper.convertValue(payload, MeetingStartedWebhookRequest.class))
+            when(validator.convertAndValidate(payload, MeetingStartedWebhookRequest.class))
                     .thenReturn(createValidStartedRequest());
 
             ResponseEntity<Map<String, String>> response = controller.handleWebhook(payload);
@@ -222,8 +230,8 @@ class WebhookControllerTest {
         dto.setMeeting(meeting);
         MeetingTranscriptWebhookRequest.TranscriptData data = new MeetingTranscriptWebhookRequest.TranscriptData();
         data.setTranscriptId(UUID.randomUUID());
-        data.setStartOffset(2);
-        data.setEndOffset(5);
+        data.setStartOffset(Duration.ofSeconds(2));
+        data.setEndOffset(Duration.ofSeconds(5));
         MeetingTranscriptWebhookRequest.Speaker speaker = new MeetingTranscriptWebhookRequest.Speaker();
         speaker.setId(UUID.randomUUID());
         speaker.setName("Speaker");

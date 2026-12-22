@@ -5,7 +5,7 @@
 BASE_URL="${1:-http://localhost:8080}"
 WEBHOOK_URL="$BASE_URL/api/webhooks"
 
-uuid_gen() { uuidgen 2>/dev/null || powershell -NoProfile -Command "[guid]::NewGuid().ToString()"; }
+uuid_gen() { uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null || powershell -NoProfile -Command "[guid]::NewGuid().ToString()"; }
 
 MEETING_ID="50c8940e-1b97-402a-97d6-2708b7feca41"
 SESSION_ID="05e57591-d89e-45c9-ae44-08dc1eaad0e0"
@@ -89,6 +89,7 @@ echo ""
 ############################################################
 echo "===== SCENARIO 1: Duplicate Transcript Chunk ====="
 ############################################################
+SESSION_ID=$(uuid_gen)
 send_started
 TID=$(uuid_gen)
 send_transcript "$TID" 1 "Duplicate test"
@@ -100,6 +101,7 @@ sleep 2
 ############################################################
 echo "===== SCENARIO 2: Out-of-Order Transcript Delivery ====="
 ############################################################
+SESSION_ID=$(uuid_gen)
 send_started
 send_transcript "$(uuid_gen)" 3 "Third message"
 send_transcript "$(uuid_gen)" 1 "First message"
@@ -110,6 +112,7 @@ sleep 2
 ############################################################
 echo "===== SCENARIO 3: Transcript After meeting.ended ====="
 ############################################################
+SESSION_ID=$(uuid_gen)
 send_started
 send_transcript "$(uuid_gen)" 1 "Before ending"
 send_ended
@@ -203,6 +206,7 @@ sleep 2
 ############################################################
 echo "===== SCENARIO 6: Duplicate meeting.started ====="
 ############################################################
+SESSION_ID=$(uuid_gen)
 send_started
 echo "Sending duplicate meeting.started..."
 send_started
@@ -225,6 +229,7 @@ sleep 2
 ############################################################
 echo "===== SCENARIO 8: Large Transcript Payload (~50KB) ====="
 ############################################################
+SESSION_ID=$(uuid_gen)
 LARGE_CONTENT=$(printf 'A%.0s' {1..50000})
 send_started
 send_transcript "$(uuid_gen)" 1 "$LARGE_CONTENT"

@@ -32,7 +32,7 @@ public class WebhookController {
 
         log.info("Processing webhook event: {}", payload);
 
-        if (payload == null || !payload.has("event")) {
+        if (payload == null || !payload.has("event") || !payload.get("event").isString()) {
             throw new InvalidEventException("Missing required field: event");
         }
 

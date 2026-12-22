@@ -32,10 +32,9 @@ The project follows a layered architecture with clear package separation:
 
 - `com.github.meeting_platform.application`: Application services and orchestration (use-cases).
 - `com.github.meeting_platform.domain`: Core domain models, business rules, and domain services.
-- `com.github.meeting_platform.infrastructure`: Adapters and integrations (persistence, external HTTP clients, etc.).
-- `com.github.meeting_platform.config`: Spring configuration and beans.
+- `com.github.meeting_platform.infrastructure`: REST controllers, request DTOs, async event listeners and Spring configuration.
 - `com.github.meeting_platform.common`: Shared utilities and exception types.
-- `com.github.meeting_platform.application.events` and `application.eventhandler`: Event definitions and simple in-process event handlers used for decoupling side effects.
+- `com.github.meeting_platform.domain.events` and `application.eventhandler`: Event definitions and the in-process handlers that apply them.
 
 This layout keeps domain logic independent of framework and infrastructure concerns, improving testability and clarity.
 
@@ -45,18 +44,17 @@ This layout keeps domain logic independent of framework and infrastructure conce
 - **Spring Boot + Gradle wrapper**: Provides fast developer feedback loops and a familiar ecosystem. Trade-off: increased dependency surface and startup overhead compared to minimal frameworks.
 - **In-process event handling**: Events are handled inside the JVM using Spring Application Events to keep the initial implementation simple and easy to test. Trade-off: easier to run locally but less resilient than using an external message broker (Kafka, RabbitMQ) for high scale or cross-process delivery. For production scale, consider migrating to an external message broker.
 - **Embedded H2 database**: Keeps the repository lightweight and easy to run locally without external dependencies. Trade-off: data is not persisted across restarts. For production, configure an external database (PostgreSQL, MySQL) via `application.properties`.
-- **Spring Retry for transient failures**: Automatic retry with exponential backoff for database connection issues. Trade-off: adds complexity but improves reliability for transient failures. Non-retryable errors (validation, business rules) fail fast.
+- **Retries with exponential backoff**: Spring Framework's `@Retryable` covers database failures, and events that overtake the `meeting.started` event they depend on. Trade-off: adds complexity but improves reliability for transient failures. Non-retryable errors (validation, business rules) fail fast.
 - **Idempotent operations**: Duplicate webhook deliveries are handled gracefully - duplicate transcripts and sessions are silently ignored. Trade-off: requires careful design but ensures reliability in distributed systems.
-- **Async processing**: Transcript and ended events are processed asynchronously to improve webhook response time. Trade-off: eventual consistency - webhook returns 202 Accepted immediately, processing happens asynchronously.
+- **Async processing**: All events are processed asynchronously to improve webhook response time. Trade-off: eventual consistency - webhook returns 202 Accepted immediately, processing happens asynchronously.
 
 **Error Handling Strategy**
 
 - **Global Exception Handler**: All exceptions are caught by `GlobalExceptionHandler` and converted to appropriate HTTP status codes:
   - `400 Bad Request`: Invalid input, validation errors, malformed payloads
   - `404 Not Found`: Meeting or session not found
-  - `409 Conflict`: Duplicate entries (idempotent operations), session already ended
   - `500 Internal Server Error`: Unexpected errors
-- **Retry Logic**: Transient failures (database connection issues) are automatically retried up to 3 times with exponential backoff (1s, 2s, 4s). Non-retryable errors (validation, business rules) fail immediately.
+- **Retry Logic**: Database failures and events that arrive before their session exists are retried up to 3 times with exponential backoff (200ms, 400ms, 800ms). Non-retryable errors (validation, business rules) fail immediately.
 - **Event Processing Errors**: Errors in async event processing are logged but don't crash the application. Failed events are logged with full context for debugging.
 - **Validation**: Webhook payloads are validated for required fields before processing. Missing or invalid fields return 400 Bad Request with descriptive error messages.
 
@@ -68,11 +66,11 @@ This layout keeps domain logic independent of framework and infrastructure conce
 
 **Retry & Fallback Mechanisms**
 
-- **Spring Retry**: Configured with 3 retry attempts, exponential backoff (1s initial, 2x multiplier, max 5s interval)
-- **Retryable Exceptions**: Only `DataAccessException` (database connection issues) triggers retries
+- **`@Retryable`**: 3 retries with exponential backoff (2x multiplier). The initial delay is set by `meeting.retry.delay-ms`
+- **Retryable Exceptions**: `DataAccessException`, `TransactionException`, `MeetingNotFoundException` and `SessionNotFoundException`
 - **Non-Retryable**: Validation errors, business rule violations, and session state errors fail immediately
 - **Back-pressure**: Thread pool executor uses `CallerRunsPolicy` to handle queue overflow - when queue is full, caller thread executes the task
-- **Future Enhancement**: For production, consider implementing a dead letter queue (DLQ) to store failed events after max retries for manual review/replay
+- **After the last retry**: The event is logged and dropped. For production, consider implementing a dead letter queue (DLQ) to store failed events after max retries for manual review/replay
 
 **Assumptions & Limitations**
 
@@ -81,8 +79,10 @@ This layout keeps domain logic independent of framework and infrastructure conce
 - Production deployments should configure external database (PostgreSQL, MySQL) via `application.properties`
 - The service listens on port 8080 unless overridden via `server.port`
 - Webhook payloads use `transcriptId` as the deduplication key for transcripts
-- Transcript offsets support both formats: `"HH:MM:SS.millis"` (e.g., `"00:12:34.567"`) and integer seconds for backward compatibility
-- Sessions must be LIVE to accept transcripts - transcripts arriving after `meeting.ended` are rejected
+- Transcript offsets support both formats: `"HH:MM:SS.millis"` (e.g., `"00:12:34.567"`) and whole seconds (e.g., `"34"`)
+- Transcripts arriving after `meeting.ended` are still saved, so late deliveries are not lost
+- `sequenceNumber` is unique within a session. A second transcript with the same number is logged and dropped
+- `meeting.ended` is dropped if its session has not started by the last retry
 - No webhook signature verification implemented (can be added for production)
 - No API versioning implemented (can be added if needed)
 
@@ -144,16 +144,3 @@ curl http://localhost:8080/api/meetings/{meetingId}/sessions/{sessionId}/transcr
   - Returns: List of transcript segments ordered by `sequenceNumber`
 - `GET /api/webhooks/health` - Health check endpoint
   - Returns: `200 OK` with status
-
-**Docker Support**
-
-Build and run with Docker:
-```bash
-docker-compose up --build
-```
-
-Or build Docker image:
-```bash
-docker build -t meeting-platform .
-docker run -p 8080:8080 meeting-platform
-```

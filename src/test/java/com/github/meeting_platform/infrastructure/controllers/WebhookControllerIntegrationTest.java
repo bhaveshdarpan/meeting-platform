@@ -69,8 +69,7 @@ class WebhookControllerIntegrationTest {
         .andExpect(status().isAccepted())
         .andExpect(jsonPath("$.status").value("accepted"));
 
-    // Wait for async processing (meeting.started is synchronous, but give time for
-    // DB)
+    // Wait for async processing (events are processed in the background)
     Thread.sleep(800);
 
     // 2. Send transcript chunks
@@ -384,7 +383,7 @@ class WebhookControllerIntegrationTest {
     mockMvc.perform(post("/api/webhooks")
         .contentType(MediaType.APPLICATION_JSON)
         .content(invalidPayload))
-        .andExpect(status().isAccepted());
+        .andExpect(status().isBadRequest());
   }
 
   @Test

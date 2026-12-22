@@ -3,6 +3,7 @@ package com.github.meeting_platform.infrastructure.dto;
 import java.time.Instant;
 import java.util.UUID;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import lombok.Data;
@@ -12,6 +13,7 @@ public class MeetingEndedWebhookRequest {
 
     private String event;
     @NotNull(message = "Meeting information cannot be null")
+    @Valid
     private Meeting meeting;
     @NotBlank(message = "Reason for meeting end cannot be blank")
     private String reason;
@@ -38,6 +40,7 @@ public class MeetingEndedWebhookRequest {
         private Instant endedAt;
 
         @NotNull(message = "Meeting must have an organizer")
+        @Valid
         private OrganizedBy organizedBy;
     }
 
