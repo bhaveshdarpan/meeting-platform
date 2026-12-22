@@ -9,6 +9,7 @@ import com.github.meeting_platform.common.exceptions.InvalidEventException;
 
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validator;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -38,8 +39,14 @@ public class WebhookPayloadValidator {
 
             return request;
 
-        } catch (IllegalArgumentException e) {
-            throw new InvalidEventException("Invalid JSON structure: " + e.getMessage());
+        } catch (JacksonException e) {
+            throw new InvalidEventException("Invalid value for " + fieldPath(e) + ": " + e.getOriginalMessage());
         }
+    }
+
+    private static String fieldPath(JacksonException e) {
+        return e.getPath().stream()
+                .map(JacksonException.Reference::getPropertyName)
+                .collect(Collectors.joining("."));
     }
 }

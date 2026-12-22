@@ -2,8 +2,13 @@ package com.github.meeting_platform.application.eventhandler;
 
 import java.util.function.Supplier;
 
+import org.springframework.dao.DataAccessException;
+import org.springframework.resilience.annotation.Retryable;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.TransactionException;
 
+import com.github.meeting_platform.common.exceptions.MeetingNotFoundException;
+import com.github.meeting_platform.common.exceptions.SessionNotFoundException;
 import com.github.meeting_platform.domain.events.MeetingEndedEvent;
 import com.github.meeting_platform.domain.events.MeetingStartedEvent;
 import com.github.meeting_platform.domain.events.TranscriptAddedEvent;
@@ -16,13 +21,15 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 @Component
+@Retryable(includes = { DataAccessException.class, TransactionException.class,
+                MeetingNotFoundException.class, SessionNotFoundException.class },
+                delayString = "${meeting.retry.delay-ms}", multiplier = 2.0)
 @RequiredArgsConstructor
 @Slf4j
 public class MeetingEventHandler {
 
         private final MeetingService meetingService;
 
-        // @Retryable(includes = DataAccessException.class, multiplier = 2.0)
         public void handle(MeetingStartedEvent event) {
                 executeWithLogging(
                                 "MeetingStartedEvent",
@@ -38,7 +45,6 @@ public class MeetingEventHandler {
                                                 event.getStartedAt())));
         }
 
-        // @Retryable(includes = DataAccessException.class, multiplier = 2.0)
         public void handle(TranscriptAddedEvent event) {
                 executeWithLogging(
                                 "TranscriptAddedEvent",
@@ -58,7 +64,6 @@ public class MeetingEventHandler {
                                                 event.getLanguage())));
         }
 
-        // @Retryable(includes = DataAccessException.class, multiplier = 2.0)
         public void handle(MeetingEndedEvent event) {
                 executeWithLogging(
                                 "MeetingEndedEvent",
@@ -86,7 +91,7 @@ public class MeetingEventHandler {
                                         e);
                         throw e;
                 } catch (Exception e) {
-                        log.error("Error processing {}: {}, error={}", eventName, context, e.getMessage(), e);
+                        log.warn("Attempt failed for {}: {}, error={}", eventName, context, e.getMessage());
                         throw e;
                 }
         }

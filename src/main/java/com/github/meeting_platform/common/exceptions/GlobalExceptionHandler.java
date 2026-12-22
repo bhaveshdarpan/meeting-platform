@@ -5,6 +5,7 @@ import java.util.stream.Collectors;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -137,9 +138,30 @@ public class GlobalExceptionHandler {
                 return ResponseEntity.status(HttpStatus.CONFLICT).body(error);
         }
 
+        @ExceptionHandler(HttpMessageNotReadableException.class)
+        public ResponseEntity<ErrorResponse> handleMalformedJson(
+                        HttpMessageNotReadableException ex, WebRequest request) {
+                log.warn("Unreadable request body: {}", ex.getMessage());
+                ErrorResponse error = new ErrorResponse(
+                                HttpStatus.BAD_REQUEST.value(),
+                                "Bad Request",
+                                "Request body is missing or is not valid JSON",
+                                request.getDescription(false).replace("uri=", ""));
+                return ResponseEntity.badRequest().body(error);
+        }
+
         @ExceptionHandler(Exception.class)
         public ResponseEntity<ErrorResponse> handleGenericException(
                         Exception ex, WebRequest request) {
+                if (ex instanceof org.springframework.web.ErrorResponse springError) {
+                        HttpStatus status = HttpStatus.valueOf(springError.getStatusCode().value());
+                        return ResponseEntity.status(status).body(new ErrorResponse(
+                                        status.value(),
+                                        status.getReasonPhrase(),
+                                        springError.getBody().getDetail(),
+                                        request.getDescription(false).replace("uri=", "")));
+                }
+
                 log.error("Unexpected error: ", ex);
                 ErrorResponse error = new ErrorResponse(
                                 HttpStatus.INTERNAL_SERVER_ERROR.value(),

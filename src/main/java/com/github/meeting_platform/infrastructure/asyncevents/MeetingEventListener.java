@@ -3,8 +3,6 @@ package com.github.meeting_platform.infrastructure.asyncevents;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
-import java.time.Duration;
-
 import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
@@ -69,8 +67,6 @@ public class MeetingEventListener {
                 return;
             }
 
-            Duration startOffset = Duration.ofSeconds(request.getData().getStartOffset());
-            Duration endOffset = Duration.ofSeconds(request.getData().getEndOffset());
             TranscriptAddedEvent event = new TranscriptAddedEvent(
                     request.getData().getTranscriptId(),
                     request.getMeeting().getId(),
@@ -79,8 +75,8 @@ public class MeetingEventListener {
                     request.getData().getSpeaker().getId(),
                     request.getData().getSpeaker().getName(),
                     request.getData().getContent(),
-                    startOffset,
-                    endOffset,
+                    request.getData().getStartOffset(),
+                    request.getData().getEndOffset(),
                     request.getData().getLanguage());
 
             eventHandler.handle(event);

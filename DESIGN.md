@@ -79,8 +79,7 @@ The Meeting Platform Webhook Service is an event-driven microservice built with 
 ### 2. Event Listener (`MeetingEventListener`)
 - **Responsibility**: Listens to webhook DTOs and converts them to domain events
 - **Key Features**:
-  - Async processing for transcript and ended events
-  - Synchronous processing for started events (lower volume)
+  - Async processing for all events
   - Error handling and logging
   - Converts DTOs to domain events
 
@@ -115,11 +114,11 @@ The Meeting Platform Webhook Service is an event-driven microservice built with 
    ↓
 3. Publishes MeetingStartedWebhookRequest event
    ↓
-4. MeetingEventListener (synchronous) receives event
+4. MeetingEventListener (@Async) receives event
    ↓
 5. Converts to MeetingStartedEvent (domain event)
    ↓
-6. MeetingEventHandler.handle() called
+6. MeetingEventHandler.handle() called (with retry)
    ↓
 7. MeetingService.startMeeting() invoked
    ↓
@@ -147,7 +146,7 @@ The Meeting Platform Webhook Service is an event-driven microservice built with 
    ↓
 7. MeetingService.addTranscript() invoked
    ↓
-8. Validates session is LIVE
+8. Validates session exists and belongs to the meeting
    ↓
 9. Checks idempotency (transcriptId exists?)
    ↓
@@ -196,8 +195,7 @@ The Meeting Platform Webhook Service is an event-driven microservice built with 
 
 ### Event Processing Strategy
 
-- **Synchronous**: `meeting.started` events (lower volume, critical path)
-- **Asynchronous**: `meeting.transcript` and `meeting.ended` events (higher volume, can tolerate slight delay)
+All events are processed asynchronously, so a transcript can overtake its `meeting.started` event. Retries with backoff cover this.
 
 ### Benefits of Event-Driven Approach
 
@@ -211,13 +209,14 @@ The Meeting Platform Webhook Service is an event-driven microservice built with 
 ### Retry Strategy
 
 **Configuration**:
-- Max attempts: 3
-- Initial delay: 1000ms
+- Max retries: 3
+- Initial delay: 200ms (`meeting.retry.delay-ms`)
 - Multiplier: 2.0 (exponential backoff)
-- Max interval: 5000ms
+- After the last retry, the event is logged and dropped
 
 **Retryable Exceptions**:
-- `DataAccessException` (database connection issues, transient failures)
+- `DataAccessException`, `TransactionException` (database failures)
+- `MeetingNotFoundException`, `SessionNotFoundException` (event overtook `meeting.started`)
 
 **Non-Retryable Exceptions**:
 - `IllegalArgumentException` (validation errors)
@@ -231,7 +230,7 @@ The Meeting Platform Webhook Service is an event-driven microservice built with 
   "timestamp": "2024-12-13T06:57:09.736Z",
   "status": 400,
   "error": "Bad Request",
-  "message": "Missing required field: data.transcriptId",
+  "message": "Validation failed: data.transcriptId Transcript ID cannot be null",
   "path": "/api/webhooks"
 }
 ```
@@ -242,7 +241,6 @@ All exceptions are caught by `GlobalExceptionHandler` and converted to appropria
 
 - `400 Bad Request`: Validation errors, malformed payloads
 - `404 Not Found`: Meeting or session not found
-- `409 Conflict`: Duplicate entries, session already ended
 - `500 Internal Server Error`: Unexpected errors
 
 ### Back-Pressure Handling
@@ -334,15 +332,15 @@ CREATE TABLE transcripts (
     speaker_name VARCHAR NOT NULL,
     content VARCHAR NOT NULL,
     language VARCHAR,
-    start_offset BIGINT NOT NULL, -- Duration in seconds
-    end_offset BIGINT NOT NULL,   -- Duration in seconds
+    start_offset BIGINT NOT NULL, -- Duration
+    end_offset BIGINT NOT NULL,   -- Duration
     FOREIGN KEY (meeting_id) REFERENCES meetings(id),
     FOREIGN KEY (session_id) REFERENCES sessions(id)
 );
 ```
 
-**Indexes**:
-- `(meeting_id, session_id, sequence_number)` for ordered retrieval
+**Unique constraint**:
+- `(meeting_id, session_id, sequence_number)` for deduplication and ordered retrieval
 
 ## API Design
 
@@ -449,10 +447,10 @@ CREATE TABLE transcripts (
 
 ### 2. Synchronous vs Asynchronous Processing
 
-**Decision**: Synchronous for `meeting.started`, async for others
+**Decision**: Async for all events
 
 **Trade-offs**:
-- ✅ Faster response for critical path (started)
+- ✅ Fast webhook responses
 - ✅ Better throughput for high-volume events (transcript)
 - ❌ Eventual consistency (transcript may arrive before processing completes)
 - ❌ More complex error handling
