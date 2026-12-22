@@ -1,146 +1,144 @@
-# Meeting Webhook Application
+# Meeting platform webhook service
 
-Event-driven webhook ingestion service for a video meeting platform. The service receives webhook events for meeting lifecycle changes and live transcription, processes them asynchronously through an event-driven architecture, and persists the results to a database.
+An event-driven service that receives webhooks from a video meeting platform and turns them into complete, ordered meeting transcripts. It handles duplicate, late and out-of-order deliveries.
 
-**Build & Run**
+**Stack:** Java 17 · Spring Boot 4 · Spring Data JPA · H2 · Gradle · JUnit
 
-- **Prerequisites**: Java 17+ (JDK), Git. The project uses the Gradle wrapper so you do not need a local Gradle install.
-- **Build (Windows)**: `gradlew.bat build`
-- **Build (Unix/macOS)**: `./gradlew build`
-- **Run (development with Gradle)**: `gradlew.bat bootRun` or `./gradlew bootRun`
-- **Run the built JAR**: `java -jar build/libs/*.jar`
-- **Run tests**: `gradlew.bat test` or `./gradlew test`
+## Use case
 
-Configuration
+Video meeting platforms send out events while a meeting is running: it started, someone said something, it ended. Products such as meeting notes, searchable transcripts, summaries and compliance records are built on those events.
 
-- Application configuration is in `src/main/resources/application.properties` and can be overridden with environment variables or Spring `--spring.*` properties. The app defaults to port 8080 unless overridden via `server.port`.
+Receiving them reliably is harder than it looks. Webhook senders expect a fast reply and resend when they don't get one, and network delays change the order of events. This service answers quickly, does the work in the background, and still produces one correct transcript per session.
 
-**Quick Dev Tips**
+## Architecture
 
-- Use the Gradle wrapper (`gradlew` / `gradlew.bat`) to ensure consistent builds across machines.
-- To run on Windows PowerShell:
-
-```powershell
-# from repo root
-.\gradlew.bat clean build
-.\gradlew.bat bootRun
+```mermaid
+flowchart LR
+    P[Meeting platform] -->|webhook| C["Webhook controller<br/>validates"]
+    C -.->|202 Accepted| P
+    C -->|publishes event| L["Event listener<br/>thread pool"]
+    L --> H["Event handler<br/>retries with backoff"]
+    H --> S["Meeting service<br/>business rules"]
+    S --> D[(Database)]
+    U[API client] -->|get transcript| M[Meeting controller]
+    M --> S
 ```
 
-**Architecture Overview**
+1. **The webhook controller** validates the payload and rejects bad requests with a clear error.
+2. **The event listener** picks up the event on a background thread, so the sender gets its reply without waiting for the database.
+3. **The event handler** retries when the database fails, or when an event arrives before the session it belongs to.
+4. **The meeting service** applies the business rules and ignores duplicates.
 
-The project follows a layered architecture with clear package separation:
+| Package | Responsibility |
+|---|---|
+| `infrastructure` | REST controllers, request validation, event listeners, Spring configuration |
+| `application` | Event handling and retries |
+| `domain` | Entities, events, repositories and business rules |
+| `common` | Exceptions and error responses |
 
-- `com.github.meeting_platform.application`: Application services and orchestration (use-cases).
-- `com.github.meeting_platform.domain`: Core domain models, business rules, and domain services.
-- `com.github.meeting_platform.infrastructure`: REST controllers, request DTOs, async event listeners and Spring configuration.
-- `com.github.meeting_platform.common`: Shared utilities and exception types.
-- `com.github.meeting_platform.domain.events` and `application.eventhandler`: Event definitions and the in-process handlers that apply them.
+### Domain model
 
-This layout keeps domain logic independent of framework and infrastructure concerns, improving testability and clarity.
+A meeting can be held many times. Each occurrence is a session, and each session has its own transcript.
 
-**Design Decisions & Trade-offs**
+```mermaid
+erDiagram
+    MEETING ||--o{ SESSION : "is held as"
+    SESSION ||--o{ TRANSCRIPT : "collects"
+    MEETING {
+        uuid id
+        string title
+        string roomName
+        embedded organizer
+    }
+    SESSION {
+        uuid id
+        enum status "LIVE or ENDED"
+        instant startedAt
+        instant endedAt
+    }
+    TRANSCRIPT {
+        uuid id "deduplication key"
+        int sequenceNumber "reading order"
+        embedded speaker
+        string content
+        duration startOffset
+    }
+```
 
-- **Layered, DDD-influenced structure**: Explicit separation of concerns (application, domain, infrastructure) makes business rules easy to test and change. Trade-off: more files and indirection for simple features.
-- **Spring Boot + Gradle wrapper**: Provides fast developer feedback loops and a familiar ecosystem. Trade-off: increased dependency surface and startup overhead compared to minimal frameworks.
-- **In-process event handling**: Events are handled inside the JVM using Spring Application Events to keep the initial implementation simple and easy to test. Trade-off: easier to run locally but less resilient than using an external message broker (Kafka, RabbitMQ) for high scale or cross-process delivery. For production scale, consider migrating to an external message broker.
-- **Embedded H2 database**: Keeps the repository lightweight and easy to run locally without external dependencies. Trade-off: data is not persisted across restarts. For production, configure an external database (PostgreSQL, MySQL) via `application.properties`.
-- **Retries with exponential backoff**: Spring Framework's `@Retryable` covers database failures, and events that overtake the `meeting.started` event they depend on. Trade-off: adds complexity but improves reliability for transient failures. Non-retryable errors (validation, business rules) fail fast.
-- **Idempotent operations**: Duplicate webhook deliveries are handled gracefully - duplicate transcripts and sessions are silently ignored. Trade-off: requires careful design but ensures reliability in distributed systems.
-- **Async processing**: All events are processed asynchronously to improve webhook response time. Trade-off: eventual consistency - webhook returns 202 Accepted immediately, processing happens asynchronously.
+### When events arrive in the wrong order
 
-**Error Handling Strategy**
+A transcript can overtake the event that starts its session. Retrying gives the session time to appear.
 
-- **Global Exception Handler**: All exceptions are caught by `GlobalExceptionHandler` and converted to appropriate HTTP status codes:
-  - `400 Bad Request`: Invalid input, validation errors, malformed payloads
-  - `404 Not Found`: Meeting or session not found
-  - `500 Internal Server Error`: Unexpected errors
-- **Retry Logic**: Database failures and events that arrive before their session exists are retried up to 3 times with exponential backoff (200ms, 400ms, 800ms). Non-retryable errors (validation, business rules) fail immediately.
-- **Event Processing Errors**: Errors in async event processing are logged but don't crash the application. Failed events are logged with full context for debugging.
-- **Validation**: Webhook payloads are validated for required fields before processing. Missing or invalid fields return 400 Bad Request with descriptive error messages.
+```mermaid
+sequenceDiagram
+    participant P as Meeting platform
+    participant S as Webhook service
+    participant D as Database
+    P->>S: meeting.transcript
+    S-->>P: 202 Accepted
+    S->>D: Find session
+    D-->>S: Not found, retry in 200 ms
+    P->>S: meeting.started
+    S-->>P: 202 Accepted
+    S->>D: Create session
+    S->>D: Find session (retry)
+    D-->>S: Found
+    S->>D: Save transcript
+```
 
-**Idempotency Guarantees**
+## Reliability
 
-- **Transcripts**: Duplicate transcripts (same `transcriptId`) are silently ignored. The system checks for existing transcripts before saving.
-- **Sessions**: Duplicate `meeting.started` events for the same `sessionId` are idempotent if the session is already LIVE. Attempting to start an ENDED session throws an error.
-- **Meetings**: Multiple sessions can exist for the same meeting (concurrent or sequential sessions are supported).
+| Situation | What happens |
+|---|---|
+| Duplicate transcript | Saved once, using `transcriptId` as the key |
+| Transcripts out of order | Returned in `sequenceNumber` order |
+| Transcript after the meeting ended | Saved, so late deliveries are kept |
+| Event arrives before its session | Retried after 200, 400 and 800 ms |
+| Database failure | Retried in the same way |
+| Duplicate `meeting.started` | Ignored for a live session, rejected for an ended one |
+| Traffic burst | The queue holds 100 events. When it is full, the request thread does the work, which slows the sender down |
+| Invalid payload | `400` with the name of the field |
 
-**Retry & Fallback Mechanisms**
+## Design decisions
 
-- **`@Retryable`**: 3 retries with exponential backoff (2x multiplier). The initial delay is set by `meeting.retry.delay-ms`
-- **Retryable Exceptions**: `DataAccessException`, `TransactionException`, `MeetingNotFoundException` and `SessionNotFoundException`
-- **Non-Retryable**: Validation errors, business rule violations, and session state errors fail immediately
-- **Back-pressure**: Thread pool executor uses `CallerRunsPolicy` to handle queue overflow - when queue is full, caller thread executes the task
-- **After the last retry**: The event is logged and dropped. For production, consider implementing a dead letter queue (DLQ) to store failed events after max retries for manual review/replay
+| Decision | Why | Trade-off |
+|---|---|---|
+| In-process Spring events | Simple to run, with no broker to operate | Events in memory are lost if the app stops. Kafka or RabbitMQ would fix this |
+| Process every event asynchronously | Fast replies to the sender | Data appears shortly after the `202`, not immediately |
+| Retry only failures that can recover | Bad data fails at once instead of using up threads | A retrying event holds a thread for up to 1.4 seconds |
+| Check for duplicates, backed by a database constraint | Safe when two copies arrive together | One extra query per transcript |
+| H2 in-memory database | Runs with no setup | Data is lost on restart. Production would use PostgreSQL or MySQL |
 
-**Assumptions & Limitations**
+The [design document](DESIGN.md) covers the components, data flow, database schema and scaling in more detail.
 
-- Developers have JDK 17+ installed and can run the Gradle wrapper
-- Local development uses embedded H2 database (data not persisted across restarts)
-- Production deployments should configure external database (PostgreSQL, MySQL) via `application.properties`
-- The service listens on port 8080 unless overridden via `server.port`
-- Webhook payloads use `transcriptId` as the deduplication key for transcripts
-- Transcript offsets support both formats: `"HH:MM:SS.millis"` (e.g., `"00:12:34.567"`) and whole seconds (e.g., `"34"`)
-- Transcripts arriving after `meeting.ended` are still saved, so late deliveries are not lost
-- `sequenceNumber` is unique within a session. A second transcript with the same number is logged and dropped
-- `meeting.ended` is dropped if its session has not started by the last retry
-- No webhook signature verification implemented (can be added for production)
-- No API versioning implemented (can be added if needed)
+## API
 
-**Testing**
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/webhooks` | Receives `meeting.started`, `meeting.transcript` and `meeting.ended` |
+| `GET /api/meetings/{meetingId}/sessions/{sessionId}/transcript` | Returns the ordered transcript of a session |
+| `GET /api/webhooks/health` | Health check |
 
-**Run Unit Tests:**
+Transcript offsets are accepted as `"HH:MM:SS.mmm"` or as whole seconds, such as `"34"`.
+
+## Run it
+
+You need JDK 17. Start the service on port 8080:
+
 ```bash
-./gradlew test
-# or on Windows
-gradlew.bat test
+sh gradlew bootRun
 ```
 
-**Run Simulation Scripts:**
+Then send it a sample meeting from a second terminal:
 
-1. **Happy Path Simulation:**
 ```bash
-# Linux/macOS
-./scripts/simulate_meeting.sh
-
-# Windows PowerShell
-powershell -File scripts/simulate_meeting.sh
-
-# With custom base URL
-./scripts/simulate_meeting.sh http://localhost:8080
+bash scripts/simulate_meeting.sh
 ```
 
-2. **Edge Cases Simulation:**
-```bash
-# Linux/macOS
-./scripts/simulate_meeting_edge_cases.sh
+On Windows, use `gradlew.bat bootRun`, and run the script from Git Bash. Settings are in `src/main/resources/application.properties`.
 
-# Windows PowerShell
-powershell -File scripts/simulate_meeting_edge_cases.sh
-```
+## Limits and next steps
 
-The edge case script tests:
-- Duplicate transcript chunks (idempotency)
-- Out-of-order transcript delivery
-- Transcripts arriving after meeting ended
-- Meeting ended without meeting started
-- Concurrent sessions for the same meeting
-- Duplicate meeting.started events
-- Corrupted payloads (missing fields)
-- Large transcript payloads
-
-**Verify Transcript Retrieval:**
-
-After running a simulation, retrieve the transcript:
-```bash
-curl http://localhost:8080/api/meetings/{meetingId}/sessions/{sessionId}/transcript
-```
-
-**API Endpoints**
-
-- `POST /api/webhooks` - Webhook ingestion endpoint
-  - Accepts: `meeting.started`, `meeting.transcript`, `meeting.ended` events
-  - Returns: `202 Accepted` immediately, processes asynchronously
-- `GET /api/meetings/{meetingId}/sessions/{sessionId}/transcript` - Retrieve ordered transcript for a session
-  - Returns: List of transcript segments ordered by `sequenceNumber`
-- `GET /api/webhooks/health` - Health check endpoint
-  - Returns: `200 OK` with status
+- An event that still fails after the last retry is logged and dropped. A dead letter queue would keep it for replay.
+- A second transcript with an already used `sequenceNumber` is logged and dropped.
+- Webhook signatures are not verified yet.
